@@ -1037,6 +1037,8 @@ pub(super) fn book_changes_from_store_with_gate(
 
     Ok(Some(json!({
         "status": "success",
+        // Match xrpld: the book_changes result is tagged with its stream type.
+        "type": "bookChanges",
         "ledger_index": header.ledger_seq,
         "ledger_hash": hex::encode_upper(header.hash),
         "ledger_time": header.close_time,
