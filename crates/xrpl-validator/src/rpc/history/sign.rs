@@ -688,7 +688,7 @@ mod sign_for_regression_tests {
 /// `RFC1751.cpp` (`btoe`/`extract`/`getEnglishFromKey`). Used to add the `master_key`
 /// field to `wallet_propose`, matching xrpld 3.5.0 byte for byte.
 mod rfc1751 {
-    const RFC1751_DICT: [&str; 2048] = [
+    static RFC1751_DICT: [&str; 2048] = [
         "A", "ABE", "ACE", "ACT", "AD", "ADA", "ADD", "AGO", "AID", "AIM", "AIR", "ALL", "ALP",
         "AM", "AMY", "AN", "ANA", "AND", "ANN", "ANT", "ANY", "APE", "APS", "APT", "ARC", "ARE",
         "ARK", "ARM", "ART", "AS", "ASH", "ASK", "AT", "ATE", "AUG", "AUK", "AVE", "AWE", "AWK",

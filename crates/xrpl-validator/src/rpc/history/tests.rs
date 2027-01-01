@@ -366,7 +366,7 @@ fn book_changes_computes_ohlc_and_volume_for_xrp_iou_offers() {
     let res = book_changes_from_store(&store, &cache, hash, true)
         .unwrap()
         .unwrap();
-    assert!(res.get("type").is_none());
+    assert_eq!(res["type"], "bookChanges");
     assert_eq!(res["ledger_index"], 50);
     let changes = res["changes"].as_array().unwrap();
     assert_eq!(changes.len(), 1);

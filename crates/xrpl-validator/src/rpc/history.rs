@@ -1863,6 +1863,18 @@ fn ledger_entry_read<S: StateRead>(state: &S, params: &Value) -> Result<Value, R
         let sle = deserialize(&raw).map_err(syntax)?;
         let mut node = stobject_to_json(&sle).map_err(syntax)?;
         node["index"] = json!(index_hex);
+        // rippled injects the synthetic mpt_issuance_id (Sequence || Issuer, 24 bytes) into an
+        // MPTokenIssuance's ledger_entry node; it is derived from the keylet, not stored in the SLE.
+        if sle_raw_entry_type(&raw)? == Some(LedgerEntryType::MPTokenIssuance.as_u16()) {
+            if let (Some(seq), Some(issuer)) =
+                (sle.get_u32(&sf::SEQUENCE), sle.get_account(&sf::ISSUER))
+            {
+                let mut id = Vec::with_capacity(24);
+                id.extend_from_slice(&seq.to_be_bytes());
+                id.extend_from_slice(issuer.as_bytes());
+                node["mpt_issuance_id"] = json!(hex::encode_upper(&id));
+            }
+        }
         result["node"] = node;
     }
     Ok(result)

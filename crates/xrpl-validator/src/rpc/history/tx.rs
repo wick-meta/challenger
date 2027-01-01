@@ -415,7 +415,7 @@ pub(crate) fn tx_history_from_store(
 
     // Newest ledger first.
     let mut ledgers: Vec<(u32, Hash256)> = recent_validated.to_vec();
-    ledgers.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    ledgers.sort_unstable_by_key(|x| std::cmp::Reverse(x.0));
 
     let mut skipped = 0usize;
     let mut txs: Vec<Value> = Vec::new();
@@ -443,7 +443,7 @@ pub(crate) fn tx_history_from_store(
             let _ = cache.insert_if_recent_validated(ledger_hash, header, tx_map);
         }
         // Highest transaction index first within the ledger.
-        rows.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        rows.sort_unstable_by_key(|x| std::cmp::Reverse(x.0));
         for (_index, key, tx_bytes) in rows {
             if skipped < start {
                 skipped += 1;
