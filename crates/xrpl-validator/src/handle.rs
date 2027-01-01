@@ -792,6 +792,7 @@ impl ValidatorHandle {
         &self,
         method: &str,
         params: &Value,
+        is_admin: bool,
         out: &mut Vec<u8>,
     ) -> Option<Result<(), RpcError>> {
         match method {
@@ -800,7 +801,12 @@ impl ValidatorHandle {
                     .rpc_requests_total
                     .fetch_add(1, Ordering::Relaxed);
                 out.clear();
-                out.extend_from_slice(br#"{"result":{"status":"success"}}"#);
+                // Match xrpld: an admin connection's ping reply carries role:"admin".
+                if is_admin {
+                    out.extend_from_slice(br#"{"result":{"role":"admin","status":"success"}}"#);
+                } else {
+                    out.extend_from_slice(br#"{"result":{"status":"success"}}"#);
+                }
                 Some(Ok(()))
             }
             "ledger_closed" => {
@@ -1861,13 +1867,13 @@ mod tests {
         let mut out = Vec::new();
         assert!(
             handle
-                .call_rpc_raw("ledger_data", &ledger_data_params, &mut out)
+                .call_rpc_raw("ledger_data", &ledger_data_params, false, &mut out)
                 .is_none(),
             "call_rpc_raw must delegate ledger_data to call_rpc"
         );
         assert!(
             handle
-                .call_rpc_raw("book_offers", &book_offers_params, &mut out)
+                .call_rpc_raw("book_offers", &book_offers_params, false, &mut out)
                 .is_none(),
             "call_rpc_raw must delegate book_offers to call_rpc"
         );
@@ -1995,7 +2001,7 @@ mod tests {
         let mut out = Vec::new();
         assert!(
             handle
-                .call_rpc_raw("ledger", &json!({ "binary": true }), &mut out)
+                .call_rpc_raw("ledger", &json!({ "binary": true }), false, &mut out)
                 .is_none(),
             "call_rpc_raw must not serve JSON envelope when binary=true"
         );
@@ -2013,7 +2019,7 @@ mod tests {
         let conflicting = json!({ "ledger_hash": tip_hash, "ledger_index": 999_999 });
         assert!(!targets_published_validated_tip(&conflicting, &tip));
         assert!(handle
-            .call_rpc_raw("ledger", &conflicting, &mut out)
+            .call_rpc_raw("ledger", &conflicting, false, &mut out)
             .is_none());
         let err = handle
             .call_rpc("ledger", conflicting)
@@ -2027,7 +2033,7 @@ mod tests {
             "ledger_index": 999_999
         });
         assert!(handle
-            .call_rpc_raw("account_info", &conflicting_acct, &mut out)
+            .call_rpc_raw("account_info", &conflicting_acct, false, &mut out)
             .is_none());
 
         running.shutdown().await.unwrap();

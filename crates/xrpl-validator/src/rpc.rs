@@ -1196,7 +1196,7 @@ async fn dispatch_parsed_json_rpc_into(
         );
         return false;
     }
-    if let Some(raw_res) = handle.call_rpc_raw(&method, &params, out) {
+    if let Some(raw_res) = handle.call_rpc_raw(&method, &params, is_admin, out) {
         return match raw_res {
             Ok(()) => false,
             Err(err) => {
@@ -1250,7 +1250,7 @@ async fn process_json_rpc_into(
                     let _ = serde_json::to_writer(&mut *out, &env);
                     return false;
                 }
-                if let Some(raw_res) = handle.call_rpc_raw(method, &params, out) {
+                if let Some(raw_res) = handle.call_rpc_raw(method, &params, is_admin, out) {
                     return match raw_res {
                         Ok(()) => false,
                         Err(err) => {
