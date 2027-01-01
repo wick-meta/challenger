@@ -253,6 +253,27 @@ fn parse_numeric_ledger_index(val: &Value) -> Option<u32> {
     }
 }
 
+/// The read methods that xrpld 3.5.0 answers from the CURRENT (open) ledger when the caller
+/// names no ledger. Challenger otherwise defaults these to the latest validated ledger, so
+/// `call_rpc` injects `ledger_index="current"` for them to match xrpld's default.
+fn method_defaults_to_current_ledger(method: &str) -> bool {
+    matches!(
+        method,
+        "account_info"
+            | "account_lines"
+            | "account_objects"
+            | "account_currencies"
+            | "account_offers"
+            | "account_channels"
+            | "account_nfts"
+            | "gateway_balances"
+            | "noripple_check"
+            | "deposit_authorized"
+            | "book_offers"
+            | "ledger_entry"
+    )
+}
+
 fn resolve_published_snapshot(
     params: &Value,
     tip: &PublishedTip,
@@ -852,6 +873,14 @@ impl ValidatorHandle {
                 None
             }
             "account_info" => {
+                // A default account_info (no ledger named) now resolves to the CURRENT ledger
+                // to match xrpld; that path is served by call_rpc, so delegate rather than
+                // answering from the validated-tip cache here.
+                if params.get("ledger_hash").is_none()
+                    && params.get("ledger_index").is_none_or(Value::is_null)
+                {
+                    return None;
+                }
                 if self.cmd_tx.is_closed() {
                     return None;
                 }
@@ -886,6 +915,27 @@ impl ValidatorHandle {
         self.rpc_metrics
             .rpc_requests_total
             .fetch_add(1, Ordering::Relaxed);
+        // Match xrpld 3.5.0: these read methods answer from the CURRENT (open) ledger when the
+        // caller names no ledger. Challenger historically defaulted them to the latest VALIDATED
+        // ledger. Injecting an explicit ledger_index="current" routes the request down the
+        // existing current-ledger path (ledger_current_index + validated:false, no ledger_hash)
+        // in both the published-snapshot gate and the node dispatch, without touching any other
+        // default. Droppable: delete this block to restore Challenger's validated-tip default.
+        let mut params = params;
+        if method_defaults_to_current_ledger(method)
+            && params.get("ledger_hash").is_none()
+            && params.get("ledger_index").is_none_or(Value::is_null)
+        {
+            match params.as_object_mut() {
+                Some(obj) => {
+                    obj.insert(
+                        "ledger_index".to_owned(),
+                        Value::String("current".to_owned()),
+                    );
+                }
+                None => params = json!({ "ledger_index": "current" }),
+            }
+        }
         if method == "ping" {
             return Ok(json!({ "status": "success" }));
         }
@@ -2101,6 +2151,71 @@ mod tests {
             .await
             .expect_err("queue=true on validated ledger must fail");
         assert_eq!(err.error, "invalidParams");
+
+        running.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // A read method with NO ledger specified must default to the OPEN (current) ledger, matching
+    // xrpld's `ledgerFromRequest` (nothing specified -> LedgerShortcut::Current): the response
+    // carries `ledger_current_index` with `validated: false` and NO `ledger_hash`. Without the
+    // change these default to the validated tip instead (validated: true + ledger_hash, or
+    // lgrNotFound when no validated ledger exists yet), so this test fails without it. Covers a
+    // core read (account_info) and a niche read (gateway_balances) to exercise both paths.
+    #[tokio::test]
+    async fn read_methods_with_no_ledger_default_to_current_open_ledger() {
+        let dir = temp_handle_dir("read_no_ledger_defaults_current");
+        let ini = format!(
+            "[node_db]\ntype = bonneville\npath = {}/nodes\n[database_path]\n{}/db\n",
+            dir.display(),
+            dir.display()
+        );
+        let mut cfg = ValidatorConfig::from_ini_str(&ini, &dir).unwrap();
+        cfg.rpc_addr = None;
+        cfg.peer_addr = "127.0.0.1:0".parse().unwrap();
+        cfg.standalone = true;
+        cfg.start_fresh = true;
+        let running = ValidatorNode::start(cfg).await.unwrap();
+        let handle = running.handle();
+        let genesis = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";
+
+        // account_info with no ledger given -> open/current ledger.
+        let info = handle
+            .call_rpc("account_info", json!({ "account": genesis }))
+            .await
+            .unwrap();
+        assert_eq!(info["status"], "success");
+        assert_eq!(
+            info["validated"], false,
+            "no-ledger account_info must default to the open ledger (validated:false)"
+        );
+        assert!(
+            info["ledger_current_index"].is_u64(),
+            "no-ledger account_info must report ledger_current_index"
+        );
+        assert!(
+            info.get("ledger_hash").is_none(),
+            "no-ledger account_info must not report ledger_hash (open ledger has none)"
+        );
+
+        // gateway_balances with no ledger given -> open/current ledger (niche path).
+        let gw = handle
+            .call_rpc("gateway_balances", json!({ "account": genesis }))
+            .await
+            .unwrap();
+        assert_eq!(gw["status"], "success");
+        assert_eq!(
+            gw["validated"], false,
+            "no-ledger gateway_balances must default to the open ledger (validated:false)"
+        );
+        assert!(
+            gw["ledger_current_index"].is_u64(),
+            "no-ledger gateway_balances must report ledger_current_index"
+        );
+        assert!(
+            gw.get("ledger_hash").is_none(),
+            "no-ledger gateway_balances must not report ledger_hash (open ledger has none)"
+        );
 
         running.shutdown().await.unwrap();
         let _ = std::fs::remove_dir_all(dir);

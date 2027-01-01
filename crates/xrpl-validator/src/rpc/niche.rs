@@ -267,6 +267,9 @@ fn attach_ledger_meta(val: &mut Value, header: &LedgerHeader, is_open: bool, val
         m.insert("status".to_owned(), Value::String("success".to_owned()));
         if is_open {
             m.insert("ledger_current_index".to_owned(), json!(header.ledger_seq));
+            // xrpld reports validated:false on an open-ledger response; Challenger's niche
+            // methods previously omitted the key entirely at the current ledger.
+            m.insert("validated".to_owned(), Value::Bool(false));
         } else {
             m.insert("ledger_index".to_owned(), json!(header.ledger_seq));
             m.insert(
