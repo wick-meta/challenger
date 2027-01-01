@@ -1013,6 +1013,34 @@ impl ValidatorHandle {
             }
         }
 
+        // Off-loop `tx_history` (the most recent validated transactions, newest
+        // first, 20 per page from `start`) directly against `TxLedgerStore` and
+        // `RecentTxCache`.
+        if method == "tx_history" {
+            if self.cmd_tx.is_closed() {
+                return Err(RpcError::bad_syntax("validator node has shut down"));
+            }
+            let tip = self.validated_tip_rx.borrow().clone();
+            if !tip.recent_validated.is_empty() {
+                let store = Arc::clone(&tip.tx_store);
+                let recent = Arc::clone(&tip.recent_validated);
+                let tx_cache = Arc::clone(&self.recent_tx_cache);
+                let params_owned = params;
+                let network_id = tip.network_id.unwrap_or(0);
+                return tokio::task::spawn_blocking(move || {
+                    history_rpc::tx_history_from_store(
+                        network_id,
+                        store.as_ref(),
+                        tx_cache.as_ref(),
+                        &recent,
+                        &params_owned,
+                    )
+                })
+                .await
+                .map_err(|_| RpcError::bad_syntax("RPC read worker panicked"))?;
+            }
+        }
+
         // Off-loop `transaction_entry` directly against `RecentTxCache` and `TxLedgerStore`.
         if method == "transaction_entry" {
             if self.cmd_tx.is_closed() {

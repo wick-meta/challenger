@@ -386,6 +386,95 @@ pub(super) fn account_tx_from_store_with_bounds_and_gate(
     })
 }
 
+/// Implements the legacy `tx_history` command: the most recent validated
+/// transactions across all accounts, newest first (ledger sequence descending,
+/// then transaction index within a ledger descending), 20 per page from the
+/// 0-based `start` offset. Mirrors xrpld's `doTxHistory`: each entry is the
+/// transaction's JSON plus `hash`, `inLedger`, `ledger_index` (and `DeliverMax`
+/// for Payments), with no `date` and no metadata, and the response echoes the
+/// requested `start` as `index`.
+pub(crate) fn tx_history_from_store(
+    _network_id: u32,
+    store: &dyn NodeStore,
+    cache: &RecentTxCache,
+    recent_validated: &[(u32, Hash256)],
+    params: &Value,
+) -> Result<Value, RpcError> {
+    const PAGE: usize = 20;
+    const MAX_START: u64 = 10_000;
+    let start_u64 = match params.get("start") {
+        None => return Err(RpcError::invalid_params("Missing field 'start'.")),
+        Some(v) => v
+            .as_u64()
+            .ok_or_else(|| RpcError::invalid_params("Invalid field 'start'."))?,
+    };
+    if start_u64 > MAX_START {
+        return Err(RpcError::invalid_params("Invalid field 'start'."));
+    }
+    let start = start_u64 as usize;
+
+    // Newest ledger first.
+    let mut ledgers: Vec<(u32, Hash256)> = recent_validated.to_vec();
+    ledgers.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+
+    let mut skipped = 0usize;
+    let mut txs: Vec<Value> = Vec::new();
+    'outer: for (seq, ledger_hash) in ledgers {
+        // Collect (transaction_index, tx_hash, tx_bytes) for this ledger.
+        let mut rows: Vec<(u32, [u8; 32], Vec<u8>)> = Vec::new();
+        let mut collect = |tx_map: &SHAMap| -> Result<(), RpcError> {
+            for (key, mut bytes) in tx_map.iter() {
+                let tx = read_vl(&mut bytes).map_err(syntax)?;
+                let raw = read_vl(&mut bytes).map_err(syntax)?;
+                let meta = deserialize(raw).map_err(syntax)?;
+                let index = meta
+                    .get_u32(&sf::TRANSACTION_INDEX)
+                    .ok_or_else(|| syntax("missing transaction index"))?;
+                rows.push((index, *key, tx.to_vec()));
+            }
+            Ok(())
+        };
+        if let Some(entry) = cache.get_ledger(&ledger_hash) {
+            collect(&entry.tx_map)?;
+        } else {
+            let (header, tx_map) = load_tx_map_if_available(store, &ledger_hash.0)?
+                .ok_or_else(|| RpcError::lgr_not_found("validated ledger is not available"))?;
+            collect(&tx_map)?;
+            let _ = cache.insert_if_recent_validated(ledger_hash, header, tx_map);
+        }
+        // Highest transaction index first within the ledger.
+        rows.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        for (_index, key, tx_bytes) in rows {
+            if skipped < start {
+                skipped += 1;
+                continue;
+            }
+            if txs.len() >= PAGE {
+                break 'outer;
+            }
+            let tx_obj = deserialize(&tx_bytes).map_err(syntax)?;
+            let mut tx_json = stobject_to_json(&tx_obj).map_err(syntax)?;
+            // xrpld's tx_history exposes the Payment `Amount` also as `DeliverMax`
+            // and carries `hash`/`inLedger`/`ledger_index` (no `date`, no meta).
+            if tx_json["TransactionType"] == "Payment" && tx_json.get("Amount").is_some() {
+                tx_json["DeliverMax"] = tx_json["Amount"].clone();
+            }
+            tx_json["hash"] = hex::encode_upper(key).into();
+            tx_json["inLedger"] = seq.into();
+            tx_json["ledger_index"] = seq.into();
+            txs.push(tx_json);
+        }
+    }
+    // xrpld default-constructs the `txs` value and only appends, so an empty
+    // page serialises as `null` rather than `[]`.
+    let txs_value = if txs.is_empty() {
+        Value::Null
+    } else {
+        Value::Array(txs)
+    };
+    Ok(json!({"index": start, "txs": txs_value, "status": "success"}))
+}
+
 /// Returns `Some(uri_opt)` if `nft_id` appears in `fields.NFTokens`.
 fn find_nft_in_page_fields<'a>(fields: &'a STObject, nft_id: &Hash256) -> Option<Option<&'a [u8]>> {
     let arr = fields.get_array(&sf::NFTOKENS)?;

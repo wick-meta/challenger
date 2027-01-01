@@ -3268,7 +3268,8 @@ pub(crate) use tx::{
     parse_account_tx_range, parse_api_version, parse_transaction_entry_tx_hash,
     ripple_epoch_to_human, ripple_epoch_to_iso, transaction_entry_from_store,
     try_ledger_header_from_tip, try_ledger_with_txs_cached, try_tx_lookup_cached,
-    tx_lookup_from_store, tx_lookup_validated_hashes, unix_secs_to_iso, RecentTxCache,
+    tx_history_from_store, tx_lookup_from_store, tx_lookup_validated_hashes, unix_secs_to_iso,
+    RecentTxCache,
 };
 
 #[cfg(test)]
