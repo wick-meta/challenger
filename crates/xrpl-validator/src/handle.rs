@@ -1593,6 +1593,24 @@ impl ValidatorHandle {
             "submit" => NodeCommand::Submit { params, reply: tx },
             "feature" => NodeCommand::Feature { params, reply: tx },
             "manifest" => NodeCommand::Manifest { params, reply: tx },
+            // `ledger_header` is `ledger` restricted to the header (no transactions / accounts /
+            // state) plus the raw 118-byte header as `ledger_data`. Route it through the existing
+            // `ledger` resolver (same default-ledger, hash/index/current/closed handling) and mark
+            // it so the formatter emits header-only with `ledger_data`, matching rippled.
+            "ledger_header" => {
+                let mut p = params;
+                if let Some(obj) = p.as_object_mut() {
+                    obj.insert("__ledger_header_cmd".to_owned(), Value::Bool(true));
+                    obj.remove("transactions");
+                    obj.remove("expand");
+                    obj.remove("full");
+                    obj.remove("accounts");
+                }
+                NodeCommand::Ledger {
+                    params: p,
+                    reply: tx,
+                }
+            }
             m if crate::rpc::niche::is_niche_state_method(m) => NodeCommand::NicheRpc {
                 method: m.to_owned(),
                 params,

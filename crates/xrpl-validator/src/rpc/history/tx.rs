@@ -2781,10 +2781,17 @@ fn format_ledger_with_txs_inner(
     params: &Value,
 ) -> Result<Value, RpcError> {
     let api_version = parse_api_version(params)?;
-    let transactions = params
-        .get("transactions")
+    // `ledger_header` routes through this formatter (marked by handle.rs) and wants the header
+    // alone plus the raw 118-byte header as a top-level `ledger_data`, matching rippled.
+    let as_ledger_header = params
+        .get("__ledger_header_cmd")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let transactions = !as_ledger_header
+        && params
+            .get("transactions")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
     let expand = params
         .get("expand")
         .and_then(Value::as_bool)
@@ -2900,6 +2907,12 @@ fn format_ledger_with_txs_inner(
     } else {
         res.insert("ledger_index".to_owned(), json!(seq));
         res.insert("ledger_hash".to_owned(), Value::String(hash_hex));
+    }
+    if as_ledger_header {
+        res.insert(
+            "ledger_data".to_owned(),
+            Value::String(hex::encode_upper(header.encode_raw(false))),
+        );
     }
     res.insert("ledger".to_owned(), Value::Object(ledger_map));
     let out = Value::Object(res);
