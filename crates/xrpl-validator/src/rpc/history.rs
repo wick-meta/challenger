@@ -2014,6 +2014,122 @@ fn account_objects_read<S: StateRead>(state: &S, params: &Value) -> Result<Value
     Ok(res)
 }
 
+/// Walk an account's entire owner directory and bucket the entries the way the
+/// legacy `owner_info` command expects: `RippleState` SLEs under `ripple_lines`,
+/// `Offer` SLEs under `offers`. Other entry types are ignored, and an empty
+/// bucket is omitted, matching xrpld's `getOwnerInfo`. An account that is absent
+/// from this state yields an empty object rather than an error, because xrpld
+/// reports each of the `accepted`/`current` buckets independently.
+fn owner_info_bucket<S: StateRead>(state: &S, account: AccountId) -> Result<Value, ReadErr> {
+    let root_key = Keylet::owner_dir(&account).key;
+    let mut ripple_lines: Vec<Value> = Vec::new();
+    let mut offers: Vec<Value> = Vec::new();
+    let mut next_dir_key = root_key;
+    let mut resume_obj: Option<Hash256> = None;
+    let mut validate_owner = false;
+    // Drain every directory page; the per-call cursor resumes exactly like the
+    // `account_objects` marker (which carries only dir_key + obj_key).
+    for _ in 0..4096 {
+        let (batch, cursor): (Vec<(u16, Value)>, Option<DirPageCursor>) =
+            walk_owner_directory_paged(
+                state,
+                account,
+                DirWalkStart {
+                    dir_key: next_dir_key,
+                    page_idx: 0,
+                    resume_obj,
+                    validate_owner,
+                },
+                400,
+                400,
+                |key, sle| {
+                    let lt = sle.get_u16(&sf::LEDGER_ENTRY_TYPE).unwrap_or(0);
+                    if lt == LedgerEntryType::RippleState.as_u16()
+                        || lt == LedgerEntryType::Offer.as_u16()
+                    {
+                        let mut obj = stobject_to_json(&sle).map_err(syntax)?;
+                        obj["index"] = json!(hex::encode_upper(key.as_bytes()));
+                        Ok(Some((lt, obj)))
+                    } else {
+                        Ok(None)
+                    }
+                },
+            )?;
+        for (lt, obj) in batch {
+            if lt == LedgerEntryType::RippleState.as_u16() {
+                ripple_lines.push(obj);
+            } else {
+                offers.push(obj);
+            }
+        }
+        match cursor {
+            Some(c) => {
+                next_dir_key = c.dir_key;
+                resume_obj = Some(c.obj_key);
+                validate_owner = true;
+            }
+            None => break,
+        }
+    }
+    let mut bucket = serde_json::Map::new();
+    if !ripple_lines.is_empty() {
+        bucket.insert("ripple_lines".to_owned(), Value::Array(ripple_lines));
+    }
+    if !offers.is_empty() {
+        bucket.insert("offers".to_owned(), Value::Array(offers));
+    }
+    Ok(Value::Object(bucket))
+}
+
+/// Parse the `account` field for `owner_info`. xrpld's `owner_info` reports a
+/// missing `account` as `invalidParams` (not `actMalformed`), so match that
+/// exactly here rather than routing through the shared `parse_account`, which
+/// the other account-keyed USER methods use.
+fn owner_info_account(params: &Value) -> Result<AccountId, RpcError> {
+    let s = params
+        .get("account")
+        .and_then(Value::as_str)
+        .ok_or_else(|| RpcError::invalid_params("Missing field 'account'."))?;
+    AccountId::from_base58(s).map_err(|_| RpcError::act_malformed("Account malformed."))
+}
+
+/// `owner_info` `accepted`/`current` bucket from an immutable Bonneville snapshot.
+pub(crate) fn owner_info_from_snapshot(
+    header: &LedgerHeader,
+    snap: &StateSnapshot,
+    validated: bool,
+    params: &Value,
+) -> Result<Value, RpcError> {
+    let account = owner_info_account(params)?;
+    unwrap_no_miss(owner_info_bucket(
+        &SnapshotView(header, snap, validated),
+        account,
+    ))
+}
+
+/// `owner_info` bucket from a legacy nodestore snapshot.
+pub(crate) fn owner_info_from_legacy_snapshot(
+    snap: &LedgerSnapshot,
+    is_open: bool,
+    validated: bool,
+    params: &Value,
+) -> Result<Value, RpcError> {
+    let account = owner_info_account(params)?;
+    unwrap_no_miss(owner_info_bucket(
+        &LegacySnapshotView(snap, is_open, validated),
+        account,
+    ))
+}
+
+/// `owner_info` bucket from a cloned open-ledger view.
+pub(crate) fn owner_info_from_view(
+    view: &xrpl_tx_engine::OpenView,
+    params: &Value,
+) -> Result<Value, RpcError> {
+    let account = owner_info_account(params)?;
+    unwrap_no_miss(owner_info_bucket(&OpenViewStateRead(view), account))
+}
+
 fn account_lines_read<S: StateRead>(state: &S, params: &Value) -> Result<Value, ReadErr> {
     let _dir_permit = crate::rpc::niche::acquire_directory_scan_permit()?;
     let account = parse_account(params.get("account"), "account")?;

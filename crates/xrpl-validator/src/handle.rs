@@ -358,6 +358,10 @@ pub(crate) enum NodeCommand {
         params: Value,
         reply: oneshot::Sender<Result<Value, RpcError>>,
     },
+    OwnerInfo {
+        params: Value,
+        reply: oneshot::Sender<Result<Value, RpcError>>,
+    },
     Simulate {
         params: Value,
         reply: oneshot::Sender<Result<Value, RpcError>>,
@@ -1587,6 +1591,7 @@ impl ValidatorHandle {
             "account_objects" => NodeCommand::AccountObjects { params, reply: tx },
             "account_lines" => NodeCommand::AccountLines { params, reply: tx },
             "book_offers" => NodeCommand::BookOffers { params, reply: tx },
+            "owner_info" => NodeCommand::OwnerInfo { params, reply: tx },
             "simulate" => NodeCommand::Simulate { params, reply: tx },
             "ripple_path_find" => NodeCommand::RipplePathFind { params, reply: tx },
             "submit_multisigned" => NodeCommand::SubmitMultisigned { params, reply: tx },

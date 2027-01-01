@@ -471,6 +471,100 @@ impl NodeRuntime {
                     |snap, _, _, p| crate::rpc::history::book_offers(snap, p),
                 );
             }
+            NodeCommand::OwnerInfo { params, reply } => {
+                // Legacy `owner_info` reports two buckets in one response:
+                // `accepted` from the last validated ledger and `current` from
+                // the open ledger. It takes no ledger selector, so the accepted
+                // side is always resolved as "validated".
+                let dir_permit = match crate::rpc::niche::try_acquire_directory_scan_permit() {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
+                        return;
+                    }
+                };
+                let open_view = self.cached_open_view_snapshot();
+                match self.resolve_state_target(&serde_json::json!({}), "validated") {
+                    Ok(ResolvedStateTarget::Bonneville(deferred)) => {
+                        tokio::task::spawn_blocking(move || {
+                            let res = crate::rpc::niche::with_optional_directory_scan_permit(
+                                Some(dir_permit),
+                                || {
+                                    let accepted = match deferred.resolve() {
+                                        Some((header, snap, validated)) => {
+                                            crate::rpc::history::owner_info_from_snapshot(
+                                                &header, &snap, validated, &params,
+                                            )?
+                                        }
+                                        None => {
+                                            return Err(RpcError::lgr_not_found("ledgerNotFound"))
+                                        }
+                                    };
+                                    let current = crate::rpc::history::owner_info_from_view(
+                                        &open_view, &params,
+                                    )?;
+                                    Ok(serde_json::json!({
+                                        "status": "success",
+                                        "accepted": accepted,
+                                        "current": current,
+                                    }))
+                                },
+                            );
+                            let _ = reply.send(res);
+                        });
+                    }
+                    Ok(ResolvedStateTarget::OpenView { view, .. }) => {
+                        tokio::task::spawn_blocking(move || {
+                            let res = crate::rpc::niche::with_optional_directory_scan_permit(
+                                Some(dir_permit),
+                                || {
+                                    let accepted =
+                                        crate::rpc::history::owner_info_from_view(&view, &params)?;
+                                    let current = crate::rpc::history::owner_info_from_view(
+                                        &open_view, &params,
+                                    )?;
+                                    Ok(serde_json::json!({
+                                        "status": "success",
+                                        "accepted": accepted,
+                                        "current": current,
+                                    }))
+                                },
+                            );
+                            let _ = reply.send(res);
+                        });
+                    }
+                    Ok(ResolvedStateTarget::LegacySnapshot {
+                        snap,
+                        is_open,
+                        validated,
+                    }) => {
+                        tokio::task::spawn_blocking(move || {
+                            let res = crate::rpc::niche::with_optional_directory_scan_permit(
+                                Some(dir_permit),
+                                || {
+                                    let accepted =
+                                        crate::rpc::history::owner_info_from_legacy_snapshot(
+                                            &snap, is_open, validated, &params,
+                                        )?;
+                                    let current = crate::rpc::history::owner_info_from_view(
+                                        &open_view, &params,
+                                    )?;
+                                    Ok(serde_json::json!({
+                                        "status": "success",
+                                        "accepted": accepted,
+                                        "current": current,
+                                    }))
+                                },
+                            );
+                            let _ = reply.send(res);
+                        });
+                    }
+                    Err(e) => {
+                        drop(dir_permit);
+                        let _ = reply.send(Err(e));
+                    }
+                }
+            }
             NodeCommand::Simulate { params, reply } => {
                 if let Err(e) = crate::rpc::simulate::validate_simulate_tx_blob_cap(&params) {
                     let _ = reply.send(Err(e));
