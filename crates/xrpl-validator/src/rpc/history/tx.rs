@@ -295,6 +295,29 @@ pub(crate) fn parse_account_tx_range(
     Ok((p.start, p.end))
 }
 
+/// The default `[min, max]` ledger window for an `account_tx` with no explicit range
+/// (or `-1` / `-1`). rippled serves account_tx from a CONTIGUOUS validated range, so the
+/// floor is the oldest ledger held without a gap below the newest validated ledger -- not the
+/// global minimum, which an isolated retained ledger (e.g. genesis beneath a gap) would pull
+/// the window down to and trip the completeness check (-> lgrNotFound). `recent_validated` is
+/// ascending by seq.
+fn account_tx_default_bounds(recent_validated: &[(u32, Hash256)]) -> (u32, u32) {
+    match recent_validated.last() {
+        None => (0u32, 0u32),
+        Some(&(latest, _)) => {
+            let mut start = latest;
+            for &(seq, _) in recent_validated.iter().rev() {
+                if seq == start || seq + 1 == start {
+                    start = seq;
+                } else if seq < start {
+                    break;
+                }
+            }
+            (start, latest)
+        }
+    }
+}
+
 /// Off-loop `account_tx` served directly from `TxLedgerStore` (`&dyn NodeStore`) and
 /// [`RecentTxCache`] without touching the consensus loop or hydrating `state_map`.
 pub(crate) fn account_tx_from_store(
@@ -304,15 +327,9 @@ pub(crate) fn account_tx_from_store(
     recent_validated: &[(u32, Hash256)],
     params: &Value,
 ) -> Result<Value, RpcError> {
-    let bounds = recent_validated
-        .iter()
-        .fold((0u32, 0u32), |(min, max), &(seq, _)| {
-            if min == 0 {
-                (seq, seq)
-            } else {
-                (min.min(seq), max.max(seq))
-            }
-        });
+    // The default `[min, max]` window when no explicit range is given (or -1 / -1):
+    // see `account_tx_default_bounds`.
+    let bounds = account_tx_default_bounds(recent_validated);
     account_tx_from_store_with_bounds(network_id, store, cache, bounds, recent_validated, params)
 }
 
@@ -3473,5 +3490,34 @@ mod recent_tx_cache_budget_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod account_tx_bounds_tests {
+    use super::*;
+
+    fn recent(seqs: &[u32]) -> Vec<(u32, Hash256)> {
+        seqs.iter()
+            .map(|&s| (s, Hash256::from_slice(&[0u8; 32]).unwrap()))
+            .collect()
+    }
+
+    // The default account_tx window (no explicit range, or -1/-1) is the CONTIGUOUS validated
+    // run ending at the newest ledger, matching rippled -- not the global [min, max]. Folding
+    // the global minimum (the pre-change behaviour) widens the default window across any gap in
+    // the validated store, so the completeness check fails -> lgrNotFound for every default
+    // query. This test fails without `account_tx_default_bounds` using the contiguous run.
+    #[test]
+    fn account_tx_default_bounds_uses_contiguous_run_not_global_min() {
+        // Fully contiguous: whole range.
+        assert_eq!(account_tx_default_bounds(&recent(&[2, 3, 4])), (2, 4));
+        // Isolated old ledger (seq 1) beneath a gap: floor is the start of the run at the tip
+        // (5), NOT the global minimum (1) -- the global-min floor would straddle the 1->5 gap.
+        assert_eq!(account_tx_default_bounds(&recent(&[1, 5, 6, 7])), (5, 7));
+        // Single ledger.
+        assert_eq!(account_tx_default_bounds(&recent(&[9])), (9, 9));
+        // Empty store.
+        assert_eq!(account_tx_default_bounds(&recent(&[])), (0, 0));
     }
 }
